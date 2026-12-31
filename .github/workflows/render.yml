@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends curl unzip tar xz-utils gnupg \
             libwayland-dev libxkbcommon-dev libfontconfig1-dev libharfbuzz-dev \
             libfreetype-dev libfribidi-dev libicu-dev libglu1-mesa-dev libcairo2-dev \
-            libpng-dev libexif-dev zlib1g-dev util-linux \
+            libpng-dev libexif-dev zlib1g-dev util-linux mesa-vulkan-drivers libvulkan1 libgl1 libegl1 \
             fonts-noto-core fonts-dejavu-core fonts-liberation
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /etc/apt/trusted.gpg.d/llvm.gpg
           echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
@@ -72,6 +72,7 @@ jobs:
           export BLOOD_CC=/usr/bin/clang-19
           export WGPU_HOME="$HOME/ci-opt/wgpu-29"
           export PATH="$HOME/ci-opt/ffmpeg8/bin:$PATH"
+          export WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1
           ./scripts/bloodshot setup
           ./scripts/bloodshot build reading_room
           ./target/reading_room --lint --json > ../lint.json || true
@@ -84,6 +85,7 @@ jobs:
           export BLOOD_CC=/usr/bin/clang-19
           export WGPU_HOME="$HOME/ci-opt/wgpu-29"
           export PATH="$HOME/ci-opt/ffmpeg8/bin:$PATH"
+          export WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1
           mkdir -p ../out
           preset="${{ inputs.preset }}"
           preset="${preset:-test}"
