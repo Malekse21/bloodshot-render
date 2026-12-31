@@ -1,0 +1,106 @@
+name: render
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: 'test | stills | hd'
+        default: 'test'
+        required: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      UPSTREAM_SHA: 28a7d870141fec85c0468d960c206c8b3cd78644
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl unzip tar xz-utils gnupg \
+            libwayland-dev libxkbcommon-dev libfontconfig1-dev libharfbuzz-dev \
+            libfreetype-dev libfribidi-dev libicu-dev libglu1-mesa-dev libcairo2-dev \
+            libpng-dev libexif-dev zlib1g-dev util-linux \
+            fonts-noto-core fonts-dejavu-core fonts-liberation
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /etc/apt/trusted.gpg.d/llvm.gpg
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 libclang-rt-19-dev
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 200
+
+      - name: Cache CI artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/ci-opt
+            bs/.toolchain
+          key: bloodshot-ci-opt-v3
+
+      - name: Fetch FFmpeg 8 and wgpu-native
+        run: |
+          set -euo pipefail
+          if [ ! -d "$HOME/ci-opt/ffmpeg8/lib" ]; then
+            mkdir -p "$HOME/ci-opt/ffmpeg8"
+            curl -fL -o /tmp/ff.tar.xz https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-shared-8.1.tar.xz
+            tar -xf /tmp/ff.tar.xz -C /tmp
+            cp -r /tmp/ffmpeg-n8*/bin "$HOME/ci-opt/ffmpeg8/"
+            cp -r /tmp/ffmpeg-n8*/include "$HOME/ci-opt/ffmpeg8/"
+            cp -r /tmp/ffmpeg-n8*/lib "$HOME/ci-opt/ffmpeg8/"
+            sudo cp -r "$HOME/ci-opt/ffmpeg8/include/." /usr/local/include/
+            sudo cp -a "$HOME/ci-opt/ffmpeg8/lib/." /usr/lib/x86_64-linux-gnu/
+            sudo cp -a "$HOME/ci-opt/ffmpeg8/bin/." /usr/local/bin/
+            sudo ldconfig
+          fi
+          if [ ! -d "$HOME/ci-opt/wgpu-29/lib" ]; then
+            mkdir -p "$HOME/ci-opt/wgpu-29"
+            curl -fL -o /tmp/wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+            unzip -o /tmp/wgpu.zip -d "$HOME/ci-opt/wgpu-29"
+          fi
+
+      - name: Build Bloodshot and the film
+        run: |
+          set -euo pipefail
+          git clone https://github.com/anomalyco/bloodshot.git bs
+          git -C bs checkout "$UPSTREAM_SHA"
+          mkdir -p bs/src/examples/studies
+          cp reading_room.blood bs/src/examples/studies/reading_room.blood
+          cd bs
+          export BLOOD_CC=/usr/bin/clang-19
+          export WGPU_HOME="$HOME/ci-opt/wgpu-29"
+          export PATH="$HOME/ci-opt/ffmpeg8/bin:$PATH"
+          ./scripts/bloodshot setup
+          ./scripts/bloodshot build reading_room
+          ./target/reading_room --lint --json > ../lint.json || true
+          head -c 2000 ../lint.json
+
+      - name: Render stills
+        run: |
+          set -euo pipefail
+          cd bs
+          export BLOOD_CC=/usr/bin/clang-19
+          export WGPU_HOME="$HOME/ci-opt/wgpu-29"
+          export PATH="$HOME/ci-opt/ffmpeg8/bin:$PATH"
+          mkdir -p ../out
+          preset="${{ inputs.preset }}"
+          preset="${preset:-test}"
+          case "$preset" in
+            test)
+              BLOODSHOT_TRACE=cpu BLOODSHOT_SPP=8 ./target/reading_room --size 640x360 --scale 1 --stills ../out/test --at f0,f30,f57,f120 --json;;
+            stills)
+              BLOODSHOT_TRACE=cpu BLOODSHOT_SPP=24 ./target/reading_room --size 960x540 --scale 1 --stills ../out/stills --at f0,f60,f150,f239 --json;;
+            hd)
+              BLOODSHOT_TRACE=cpu BLOODSHOT_SPP=48 ./target/reading_room --size 1920x1080 --scale 1 --stills ../out/hd --at f0 --json;;
+            *) echo "unknown preset: $preset"; exit 1;;
+          esac
+
+      - name: Upload stills
+        uses: actions/upload-artifact@v4
+        with:
+          name: stills
+          path: |
+            out/
+            lint.json

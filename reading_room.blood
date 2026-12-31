@@ -1,0 +1,1463 @@
+/// Reading Room. A golden-hour study modeled in SI metres: oak plank floor, kilim rug,
+/// green velvet sofa under a sunlit window, walnut bookcase, armchair, floor lamp,
+/// fireplace with a round mirror, gallery frames and a potted plant.
+namespace bloodshot.reading_room
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+priv fn rnd(i: u32) -> f32 { bloodshot.Noise { seed: 41u32 }.hash1(i) }
+priv fn rr(i: u32, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * rnd(i) }
+priv fn rgb(r: u8, g: u8, b: u8) -> bloodshot.V3 { bloodshot.V3.srgb(r, g, b) }
+
+// Room envelope in metres.
+priv const X0: f32 = -2.6
+priv const X1: f32 = 2.6
+priv const Z0: f32 = -2.3
+priv const Z1: f32 = 2.3
+priv const H: f32 = 2.95
+priv const WX0: f32 = -2.10
+priv const WX1: f32 = -0.50
+priv const WY0: f32 = 0.82
+priv const WY1: f32 = 2.40
+priv const RUG_TOP: f32 = 0.024
+
+// ------------------------------------------------------------------ mesh helpers
+
+priv fn bbox(center: bloodshot.V3, size: bloodshot.V3, radius: f32, segs: u64) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_box(size, radius, segs, bloodshot.Transform3D.at(center))
+    m
+}
+
+priv fn subfloor_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_world_uv(v(X0 - 0.02, -0.04, Z0 - 0.02), v(X1 + 0.02, -0.019, Z1 + 0.02), 1.0)
+    m
+}
+
+priv fn add(mut dst: bloodshot.Mesh3D, src: bloodshot.Mesh3D) {
+    bloodshot.mesh_append(mut dst, src)
+}
+
+// ------------------------------------------------------------------ room shell
+
+priv fn walls_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let t: f32 = 0.16
+    // Back wall, cut around the window opening.
+    m.push_box_world_uv(v(X0 - t, 0.0, Z0 - t), v(WX0, H, Z0), 1.0)
+    m.push_box_world_uv(v(WX1, 0.0, Z0 - t), v(X1 + t, H, Z0), 1.0)
+    m.push_box_world_uv(v(WX0, 0.0, Z0 - t), v(WX1, WY0, Z0), 1.0)
+    m.push_box_world_uv(v(WX0, WY1, Z0 - t), v(WX1, H, Z0), 1.0)
+    // Left, right and front walls, and the ceiling.
+    m.push_box_world_uv(v(X0 - t, 0.0, Z0 - t), v(X0, H, Z1 + t), 1.0)
+    m.push_box_world_uv(v(X1, 0.0, Z0 - t), v(X1 + t, H, Z1 + t), 1.0)
+    m.push_box_world_uv(v(X0, 0.0, Z1), v(X1, H, Z1 + t), 1.0)
+    m.push_box_world_uv(v(X0, H, Z0), v(X1, H + t, Z1), 1.0)
+    // Chimney breast on the left wall with a firebox opening: z [-0.98, -0.12], y [0.12, 0.84].
+    m.push_box_world_uv(v(X0, 0.0, -1.30), v(-2.34, 0.12, 0.20), 1.0)
+    m.push_box_world_uv(v(X0, 0.84, -1.30), v(-2.34, H, 0.20), 1.0)
+    m.push_box_world_uv(v(X0, 0.12, -1.30), v(-2.34, 0.84, -0.98), 1.0)
+    m.push_box_world_uv(v(X0, 0.12, -0.12), v(-2.34, 0.84, 0.20), 1.0)
+    m
+}
+
+priv fn trim_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let s: f32 = 0.022
+    let sh: f32 = 0.13
+    // Skirting boards: plinth plus a stepped cap.
+    m.push_box_world_uv(v(X0, 0.0, Z0), v(X0 + s, sh, Z1), 1.0)
+    m.push_box_world_uv(v(X1 - s, 0.0, Z0), v(X1, sh, Z1), 1.0)
+    m.push_box_world_uv(v(X0, 0.0, Z0), v(X1, sh, Z0 + s), 1.0)
+    m.push_box_world_uv(v(X0, 0.0, Z1 - s), v(X1, sh, Z1), 1.0)
+    m.push_box_world_uv(v(X0, sh, Z0), v(X0 + s + 0.008, sh + 0.022, Z1), 1.0)
+    m.push_box_world_uv(v(X1 - s - 0.008, sh, Z0), v(X1, sh + 0.022, Z1), 1.0)
+    m.push_box_world_uv(v(X0, sh, Z0), v(X1, sh + 0.022, Z0 + s + 0.008), 1.0)
+    m.push_box_world_uv(v(X0, sh, Z1 - s - 0.008), v(X1, sh + 0.022, Z1), 1.0)
+    // Crown moulding along the ceiling: stepped cornice.
+    let cw: f32 = 0.07
+    let ch: f32 = 0.10
+    m.push_box_world_uv(v(X0, H - ch, Z0), v(X0 + cw, H, Z1), 1.0)
+    m.push_box_world_uv(v(X1 - cw, H - ch, Z0), v(X1, H, Z1), 1.0)
+    m.push_box_world_uv(v(X0, H - ch, Z0), v(X1, H, Z0 + cw), 1.0)
+    m.push_box_world_uv(v(X0, H - ch, Z1 - cw), v(X1, H, Z1), 1.0)
+    m.push_box_world_uv(v(X0, H - ch - 0.045, Z0), v(X0 + cw * 0.5, H - ch + 0.01, Z1), 1.0)
+    m.push_box_world_uv(v(X1 - cw * 0.5, H - ch - 0.045, Z0), v(X1, H - ch + 0.01, Z1), 1.0)
+    m.push_box_world_uv(v(X0, H - ch - 0.045, Z0), v(X1, H - ch + 0.01, Z0 + cw * 0.5), 1.0)
+    m.push_box_world_uv(v(X0, H - ch - 0.045, Z1 - cw * 0.5), v(X1, H - ch + 0.01, Z1), 1.0)
+    // Window casing on the interior face of the back wall.
+    let cz: f32 = Z0 + 0.022
+    m.push_box_world_uv(v(WX0 - 0.10, WY0 - 0.06, Z0), v(WX0, WY1 + 0.10, cz), 1.0)
+    m.push_box_world_uv(v(WX1, WY0 - 0.06, Z0), v(WX1 + 0.10, WY1 + 0.10, cz), 1.0)
+    m.push_box_world_uv(v(WX0 - 0.10, WY1, Z0), v(WX1 + 0.10, WY1 + 0.10, cz), 1.0)
+    m.push_box_world_uv(v(WX0 - 0.10, WY0 - 0.09, Z0), v(WX1 + 0.10, WY0 - 0.02, cz), 1.0)
+    // Interior sill board.
+    m.push_beveled_aabb(v(WX0 - 0.11, WY0 - 0.035, Z0), v(WX1 + 0.11, WY0 + 0.005, Z0 + 0.17), 0.006, 1u64)
+    // Window frame set back in the reveal.
+    let fz0: f32 = Z0 - 0.11
+    let fz1: f32 = Z0 - 0.055
+    let fw: f32 = 0.055
+    m.push_box_world_uv(v(WX0, WY0, fz0), v(WX0 + fw, WY1, fz1), 1.0)
+    m.push_box_world_uv(v(WX1 - fw, WY0, fz0), v(WX1, WY1, fz1), 1.0)
+    m.push_box_world_uv(v(WX0, WY1 - fw, fz0), v(WX1, WY1, fz1), 1.0)
+    m.push_box_world_uv(v(WX0, WY0, fz0), v(WX1, WY0 + 0.06, fz1), 1.0)
+    // Mullions: two vertical, two horizontal bars.
+    let mw: f32 = 0.048
+    let mull = [WX0 + 1.60 / 3.0, WX0 + 2.0 * 1.60 / 3.0]
+    for i in 0..2 {
+        let cx = mull[i]
+        m.push_box_world_uv(v(cx - mw * 0.5, WY0, fz0), v(cx + mw * 0.5, WY1, fz1), 1.0)
+    }
+    let mull_y = [WY0 + 1.58 / 3.0, WY0 + 2.0 * 1.58 / 3.0]
+    for i in 0..2 {
+        let cy = mull_y[i]
+        m.push_box_world_uv(v(WX0, cy - mw * 0.5, fz0), v(WX1, cy + mw * 0.5, fz1), 1.0)
+    }
+    m
+}
+
+priv fn planks_mesh(tone: u32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let pitch: f32 = 0.154
+    let pw: f32 = 0.149
+    let rows: u32 = 34u32
+    for r in 0..rows {
+        let ri = r
+        let x_start = X0 + ri.to_f32() * pitch
+        let w = std.f32.min(pw, X1 - x_start - 0.002)
+        if w > 0.03 {
+            let xc = x_start + w * 0.5
+            let first = 0.85 + rnd(ri * 7u32 + 1u32) * 1.15
+            let second = 1.0 + rnd(ri * 7u32 + 2u32) * 1.3
+            let cuts = [Z0, std.f32.min(Z1, Z0 + first), std.f32.min(Z1, Z0 + first + second), Z1]
+            for seg in 0..3u64 {
+                let si = seg.to_u32()
+                let z0 = cuts[seg]
+                let z1 = cuts[seg + 1]
+                if z1 - z0 > 0.12 {
+                    let pick = rnd(ri * 31u32 + si * 13u32 + 5u32)
+                    let t = (pick * 3.999).to_u32()
+                    if t == tone {
+                        let zc = (z0 + z1) * 0.5
+                        m.push_beveled_box(v(w, 0.018, z1 - z0 - 0.003), 0.0028, 1u64, bloodshot.Transform3D.at(v(xc, -0.009, zc)))
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+
+// ------------------------------------------------------------------ bookcase and books
+
+priv fn bookcase_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let bx0: f32 = 0.45
+    let bx1: f32 = 2.35
+    let zb: f32 = Z0
+    let zf: f32 = -1.98
+    let top: f32 = 2.62
+    // Back panel, plinth, sides, divider and top.
+    m.push_box_world_uv(v(bx0 + 0.03, 0.09, zb), v(bx1 - 0.03, top - 0.03, zb + 0.018), 1.0)
+    m.push_box_world_uv(v(bx0, 0.0, zb), v(bx1, 0.09, zf - 0.025), 1.0)
+    m.push_box_world_uv(v(bx0, 0.09, zb), v(bx0 + 0.035, top, zf), 1.0)
+    m.push_box_world_uv(v(bx1 - 0.035, 0.09, zb), v(bx1, top, zf), 1.0)
+    m.push_box_world_uv(v(1.385, 0.09, zb + 0.018), v(1.415, top - 0.03, zf), 1.0)
+    m.push_beveled_aabb(v(bx0 - 0.025, top - 0.035, zb), v(bx1 + 0.025, top + 0.045, zf + 0.04), 0.008, 1u64)
+    // Bottom board and shelves.
+    let shelf_tops = [0.12f32, 0.62, 1.12, 1.62, 2.12]
+    for i in 0..5 {
+        let yt = shelf_tops[i]
+        m.push_box_world_uv(v(bx0 + 0.035, yt - 0.032, zb + 0.018), v(bx1 - 0.035, yt, zf - 0.005), 1.0)
+    }
+    // Face-frame stiles and rails.
+    m.push_box_world_uv(v(bx0, 0.09, zf), v(bx0 + 0.05, top - 0.035, zf + 0.02), 1.0)
+    m.push_box_world_uv(v(bx1 - 0.05, 0.09, zf), v(bx1, top - 0.035, zf + 0.02), 1.0)
+    m.push_box_world_uv(v(1.365, 0.09, zf), v(1.435, top - 0.035, zf + 0.02), 1.0)
+    m
+}
+
+priv fn book_pick(i: u32) -> bloodshot.V3 {
+    let k = rnd(i)
+    if k < 0.10 { rgb(34u8, 54u8, 82u8) }
+    else if k < 0.20 { rgb(112u8, 36u8, 34u8) }
+    else if k < 0.29 { rgb(44u8, 76u8, 56u8) }
+    else if k < 0.38 { rgb(196u8, 152u8, 72u8) }
+    else if k < 0.48 { rgb(226u8, 214u8, 190u8) }
+    else if k < 0.57 { rgb(52u8, 96u8, 102u8) }
+    else if k < 0.66 { rgb(184u8, 104u8, 72u8) }
+    else if k < 0.75 { rgb(48u8, 46u8, 46u8) }
+    else if k < 0.84 { rgb(172u8, 124u8, 112u8) }
+    else if k < 0.92 { rgb(96u8, 112u8, 136u8) }
+    else { rgb(142u8, 102u8, 60u8) }
+}
+
+priv fn add_book(mut dst: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, center: bloodshot.V3, size: bloodshot.V3, yaw: f32, tint: bloodshot.V3) {
+    let bm = bloodshot.Mesh3D {}
+    bm.push_beveled_box(size, 0.003, 1u64, bloodshot.Transform3D.at(center).yaw(yaw))
+    let before = dst.positions.len()
+    dst.push_mesh(bm, bloodshot.Transform3D {})
+    for j in before..dst.positions.len() {
+        paint.push(bloodshot.Paint3D { tint: tint, source: dst.positions[j] })
+    }
+}
+
+priv fn fill_books(mut books: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, seed0: u32) {
+    let seed = seed0
+    let cols = [0.50f32, 1.43]
+    let row_y = [0.12f32, 0.62, 1.12, 1.62, 2.12]
+    let row_h = [0.468f32, 0.468, 0.468, 0.468, 0.468]
+    let zf: f32 = -1.98
+    for row in 0..5 {
+        for col in 0..2 {
+            let x_start = cols[col]
+            let x_end = x_start + 0.86
+            let y0 = row_y[row]
+            let max_h = row_h[row] - 0.025
+            // Some cubbies stop early to leave room for an object.
+            let reserved = (row == 1 && col == 0) || (row == 3 && col == 1) || (row == 0 && col == 1)
+            let fill_to = if reserved { x_start + 0.40 } else { x_end }
+            let x = x_start + 0.008
+            for k in 0..26 {
+                seed += 1u32
+                let w = rr(seed * 3u32 + 1u32, 0.024, 0.056)
+                if x + w > fill_to {
+                    // stop filling this cubby
+                    break
+                }
+                let gap_roll = rnd(seed * 3u32 + 2u32)
+                if gap_roll < 0.12 {
+                    x += 0.028
+                } else {
+                    let h = std.f32.min(rr(seed * 3u32 + 3u32, 0.20, 0.34), max_h)
+                    let d = rr(seed * 3u32 + 4u32, 0.15, 0.21)
+                    let setback = rr(seed * 3u32 + 5u32, 0.012, 0.05)
+                    let zc = zf - setback - d * 0.5
+                    let lean = if rnd(seed * 7u32 + 1u32) < 0.10 { rr(seed * 7u32 + 2u32, -0.12, 0.12) } else { 0.0 }
+                    let tint = book_pick(seed * 11u32 + 3u32)
+                    add_book(mut books, mut paint, v(x + w * 0.5, y0 + h * 0.5, zc), v(w, h, d), lean, tint)
+                    x += w + 0.0035
+                }
+            }
+        }
+    }
+    // Horizontal stacks on a few shelves.
+    let stacks = [
+        bloodshot.v3(1.60, 0.12, -2.10), bloodshot.v3(0.72, 1.62, -2.10)
+        bloodshot.v3(2.05, 1.12, -2.10), bloodshot.v3(0.68, 0.62, -2.11)
+    ]
+    for s in 0..4 {
+        let base = stacks[s]
+        let n: u32 = 3u32 + (s.to_u32() % 2u32)
+        let y = base.y
+        for b in 0..n {
+            seed += 1u32
+            let h = rr(seed * 5u32 + 1u32, 0.028, 0.042)
+            let w = rr(seed * 5u32 + 2u32, 0.20, 0.27)
+            let d = rr(seed * 5u32 + 3u32, 0.16, 0.20)
+            let yaw = rr(seed * 5u32 + 4u32, -0.18, 0.18)
+            let tint = book_pick(seed * 17u32 + 9u32)
+            add_book(mut books, mut paint, v(base.x + w * 0.5, y + h * 0.5, base.z), v(w, h, d), yaw, tint)
+            y += h + 0.002
+        }
+    }
+}
+
+// ------------------------------------------------------------------ sofa, rug, table, armchair
+
+priv fn sofa_mesh() -> bloodshot.Mesh3D {
+    // Local frame: width X, depth Z, front +Z, floor at y = 0.
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_box(v(2.18, 0.17, 0.92), 0.035, 2u64, bloodshot.Transform3D.at(v(0.0, 0.255, 0.0)))
+    m.push_beveled_box(v(2.18, 0.56, 0.16), 0.04, 2u64, bloodshot.Transform3D.at(v(0.0, 0.60, -0.385)))
+    m.push_beveled_box(v(0.15, 0.38, 0.92), 0.05, 3u64, bloodshot.Transform3D.at(v(-1.03, 0.50, 0.0)))
+    m.push_beveled_box(v(0.15, 0.38, 0.92), 0.05, 3u64, bloodshot.Transform3D.at(v(1.03, 0.50, 0.0)))
+    let seat_x = [-0.635f32, 0.0, 0.635]
+    for i in 0..3 {
+        m.push_beveled_box(v(0.62, 0.16, 0.68), 0.05, 3u64, bloodshot.Transform3D.at(v(seat_x[i], 0.405, 0.06)))
+        m.push_beveled_box(v(0.62, 0.40, 0.14), 0.05, 3u64, bloodshot.Transform3D.at(v(seat_x[i], 0.68, -0.255)).pitch(0.12))
+    }
+    m
+}
+
+priv fn sofa_legs_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let xs = [-0.95f32, 0.0, 0.95]
+    let zs = [-0.36f32, 0.36]
+    for i in 0..3 {
+        for j in 0..2 {
+            let x = xs[i]
+            let z = zs[j]
+            m.push_tube(v(x, 0.0, z), v(x, 0.19, z), bloodshot.TubeOptions { r0: 0.016, r1: 0.028, segments: 14u64, cap: true })
+        }
+    }
+    m
+}
+
+priv fn rug_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let cx: f32 = -0.55
+    let cz: f32 = -0.50
+    // (size_x, size_z, top_y, radius, tint) stacked from the base upward.
+    let layers: [(f32, f32, f32, f32, bloodshot.V3); 5] = [
+        (2.80, 2.10, 0.012, 0.004, rgb(126u8, 52u8, 40u8))
+        (2.66, 1.96, 0.015, 0.0018, rgb(226u8, 212u8, 186u8))
+        (2.56, 1.86, 0.018, 0.0018, rgb(44u8, 52u8, 64u8))
+        (2.46, 1.76, 0.021, 0.0018, rgb(194u8, 146u8, 66u8))
+        (2.38, 1.68, 0.024, 0.0018, rgb(228u8, 216u8, 192u8))
+    ]
+    for i in 0..5 {
+        let l = layers[i]
+        let cy = l.2 - 0.0015
+        m.push_beveled_box(v(l.0, 0.003, l.1), l.3, 1u64, bloodshot.Transform3D.at(v(cx, cy, cz)))
+    }
+    m
+}
+
+priv fn rug_paint() -> Vec<bloodshot.Paint3D> {
+    // One tint per vertex, in the order rug_mesh() appends geometry.
+    let p = Vec.with_capacity<bloodshot.Paint3D>(4096)
+    let cx: f32 = -0.55
+    let cz: f32 = -0.50
+    let layers: [(f32, f32, f32, f32, bloodshot.V3); 5] = [
+        (2.80, 2.10, 0.012, 0.004, rgb(126u8, 52u8, 40u8))
+        (2.66, 1.96, 0.015, 0.0018, rgb(226u8, 212u8, 186u8))
+        (2.56, 1.86, 0.018, 0.0018, rgb(44u8, 52u8, 64u8))
+        (2.46, 1.76, 0.021, 0.0018, rgb(194u8, 146u8, 66u8))
+        (2.38, 1.68, 0.024, 0.0018, rgb(228u8, 216u8, 192u8))
+    ]
+    for i in 0..5 {
+        let l = layers[i]
+        let bm = bloodshot.Mesh3D {}
+        bm.push_beveled_box(v(l.0, 0.003, l.1), l.3, 1u64, bloodshot.Transform3D.at(v(cx, l.2 - 0.0015, cz)))
+        for j in 0..bm.positions.len() {
+            p.push(bloodshot.Paint3D { tint: l.4, source: bm.positions[j] })
+        }
+    }
+    p
+}
+
+priv fn rug_medallion_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let cx: f32 = -0.55
+    let cz: f32 = -0.50
+    // Central diamonds, corner blocks and side bars as raised flat slabs.
+    m.push_beveled_box(v(0.66, 0.003, 0.66), 0.0015, 1u64, bloodshot.Transform3D.at(v(cx, 0.0255, cz)).yaw(0.7854))
+    m.push_beveled_box(v(0.46, 0.003, 0.46), 0.0015, 1u64, bloodshot.Transform3D.at(v(cx, 0.028, cz)).yaw(0.7854))
+    m.push_beveled_box(v(0.26, 0.003, 0.26), 0.0015, 1u64, bloodshot.Transform3D.at(v(cx, 0.0305, cz)).yaw(0.7854))
+    let corner_x = [-1.50f32, 0.40]
+    let corner_z = [-1.16f32, 0.16]
+    for i in 0..2 {
+        for j in 0..2 {
+            m.push_beveled_box(v(0.15, 0.003, 0.15), 0.0015, 1u64, bloodshot.Transform3D.at(v(corner_x[i], 0.0255, corner_z[j])).yaw(0.7854))
+        }
+    }
+    m
+}
+
+priv fn rug_medallion_paint() -> Vec<bloodshot.Paint3D> {
+    let p = Vec.with_capacity<bloodshot.Paint3D>(2048)
+    let cx: f32 = -0.55
+    let cz: f32 = -0.50
+    let blocks: [(f32, f32, f32, f32, f32, bloodshot.V3); 7] = [
+        (0.66, 0.66, 0.0255, cx, cz, rgb(126u8, 52u8, 40u8))
+        (0.46, 0.46, 0.028, cx, cz, rgb(194u8, 146u8, 66u8))
+        (0.26, 0.26, 0.0305, cx, cz, rgb(44u8, 52u8, 64u8))
+        (0.15, 0.15, 0.0255, -1.50, -1.16, rgb(44u8, 52u8, 64u8))
+        (0.15, 0.15, 0.0255, -1.50, 0.16, rgb(126u8, 52u8, 40u8))
+        (0.15, 0.15, 0.0255, 0.40, -1.16, rgb(126u8, 52u8, 40u8))
+        (0.15, 0.15, 0.0255, 0.40, 0.16, rgb(44u8, 52u8, 64u8))
+    ]
+    for i in 0..7 {
+        let b = blocks[i]
+        let bm = bloodshot.Mesh3D {}
+        bm.push_beveled_box(v(b.0, 0.003, b.1), 0.0015, 1u64, bloodshot.Transform3D.at(v(b.3, b.2, b.4)).yaw(0.7854))
+        for j in 0..bm.positions.len() {
+            p.push(bloodshot.Paint3D { tint: b.5, source: bm.positions[j] })
+        }
+    }
+    p
+}
+
+priv fn fringe_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let cz: f32 = -0.50
+    for side in 0..2 {
+        let x_edge: f32 = if side == 0 { -1.95 } else { 0.85 }
+        let dir: f32 = if side == 0 { -1.0 } else { 1.0 }
+        for i in 0..46 {
+            let f = i.to_f32() / 45.0
+            let z = cz - 1.02 + f * 2.04
+            let jz = (rnd(i.to_u32() + side.to_u32() * 100u32) - 0.5) * 0.012
+            let len = 0.075 + rnd(i.to_u32() + 40u32 + side.to_u32() * 100u32) * 0.03
+            m.push_tube(v(x_edge, 0.006, z), v(x_edge + dir * len, 0.0035, z + jz), bloodshot.TubeOptions { r0: 0.0038, r1: 0.0018, segments: 6u64, cap: true })
+        }
+    }
+    m
+}
+
+priv fn table_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_box(v(1.12, 0.036, 0.60), 0.012, 2u64, bloodshot.Transform3D.at(v(0.0, 0.382, 0.0)))
+    m.push_beveled_box(v(1.00, 0.06, 0.022), 0.006, 1u64, bloodshot.Transform3D.at(v(0.0, 0.332, 0.26)))
+    m.push_beveled_box(v(1.00, 0.06, 0.022), 0.006, 1u64, bloodshot.Transform3D.at(v(0.0, 0.332, -0.26)))
+    m.push_beveled_box(v(0.022, 0.06, 0.46), 0.006, 1u64, bloodshot.Transform3D.at(v(0.50, 0.332, 0.0)))
+    m.push_beveled_box(v(0.022, 0.06, 0.46), 0.006, 1u64, bloodshot.Transform3D.at(v(-0.50, 0.332, 0.0)))
+    m.push_beveled_box(v(0.96, 0.022, 0.46), 0.008, 2u64, bloodshot.Transform3D.at(v(0.0, 0.135, 0.0)))
+    let lx = [-0.50f32, 0.50]
+    let lz = [-0.24f32, 0.24]
+    for i in 0..2 {
+        for j in 0..2 {
+            m.push_tube(v(lx[i], 0.0, lz[j]), v(lx[i], 0.37, lz[j]), bloodshot.TubeOptions { r0: 0.016, r1: 0.026, segments: 16u64, cap: true })
+        }
+    }
+    m
+}
+
+priv fn mug_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.032, 0.0), p(0.036, 0.006), p(0.042, 0.066), p(0.044, 0.090)
+        p(0.041, 0.093), p(0.038, 0.087), p(0.034, 0.014), p(0.0, 0.011)
+    ], 56u64)
+}
+
+priv fn vase_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.048, 0.0), p(0.060, 0.018), p(0.072, 0.085), p(0.060, 0.150)
+        p(0.040, 0.192), p(0.045, 0.222), p(0.039, 0.226), p(0.032, 0.196), p(0.046, 0.140)
+        p(0.050, 0.060), p(0.0, 0.035)
+    ], 64u64)
+}
+
+priv fn bowl_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.050, 0.0), p(0.058, 0.008), p(0.112, 0.044), p(0.124, 0.066)
+        p(0.120, 0.069), p(0.106, 0.050), p(0.056, 0.016), p(0.0, 0.013)
+    ], 64u64)
+}
+
+priv fn armchair_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_box(v(0.78, 0.16, 0.78), 0.05, 2u64, bloodshot.Transform3D.at(v(0.0, 0.30, 0.02)))
+    m.push_beveled_box(v(0.62, 0.13, 0.64), 0.05, 3u64, bloodshot.Transform3D.at(v(0.0, 0.435, 0.05)))
+    m.push_beveled_box(v(0.78, 0.62, 0.16), 0.06, 3u64, bloodshot.Transform3D.at(v(0.0, 0.66, -0.335)).pitch(0.14))
+    m.push_beveled_box(v(0.13, 0.32, 0.76), 0.05, 3u64, bloodshot.Transform3D.at(v(-0.375, 0.50, 0.0)))
+    m.push_beveled_box(v(0.13, 0.32, 0.76), 0.05, 3u64, bloodshot.Transform3D.at(v(0.375, 0.50, 0.0)))
+    m
+}
+
+priv fn armchair_legs_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let lx = [-0.32f32, 0.32]
+    let lz = [-0.28f32, 0.30]
+    for i in 0..2 {
+        for j in 0..2 {
+            m.push_tube(v(lx[i], 0.0, lz[j]), v(lx[i] * 0.94, 0.23, lz[j] * 0.94), bloodshot.TubeOptions { r0: 0.015, r1: 0.025, segments: 14u64, cap: true })
+        }
+    }
+    m
+}
+
+// ------------------------------------------------------------------ floor lamp
+
+priv fn lamp_base_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.150, 0.0), p(0.160, 0.008), p(0.156, 0.020), p(0.060, 0.030)
+        p(0.022, 0.038), p(0.014, 0.055), p(0.0, 0.055)
+    ], 64u64)
+    m
+}
+
+priv fn lamp_stem_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_tube(v(0.0, 0.03, 0.0), v(0.0, 1.42, 0.0), bloodshot.TubeOptions { r0: 0.013, r1: 0.011, segments: 16u64, cap: true })
+    m.push_tube(v(0.0, 1.26, 0.0), v(0.0, 1.30, 0.0), bloodshot.TubeOptions { r0: 0.03, r1: 0.026, segments: 24u64, cap: true })
+    m
+}
+
+priv fn lamp_shade_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.215, 0.0), p(0.210, 0.06), p(0.192, 0.18), p(0.172, 0.28), p(0.165, 0.34)
+    ], 72u64)
+}
+
+// ------------------------------------------------------------------ fireplace
+
+priv fn hearth_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-2.34, 0.0, -1.14), v(-2.02, 0.045, 0.04), 0.008, 1u64)
+    m
+}
+
+priv fn surround_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-2.34, 0.84, -1.05), v(-2.312, 0.93, -0.05), 0.004, 1u64)
+    m.push_beveled_aabb(v(-2.34, 0.045, -1.05), v(-2.312, 0.84, -0.98), 0.004, 1u64)
+    m.push_beveled_aabb(v(-2.34, 0.045, -0.12), v(-2.312, 0.84, -0.05), 0.004, 1u64)
+    m
+}
+
+priv fn firebox_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_world_uv(v(-2.60, 0.10, -1.0), v(-2.578, 0.86, -0.10), 1.0)
+    m.push_box_world_uv(v(-2.60, 0.10, -1.0), v(-2.34, 0.86, -0.978), 1.0)
+    m.push_box_world_uv(v(-2.60, 0.10, -0.122), v(-2.34, 0.86, -0.10), 1.0)
+    m.push_box_world_uv(v(-2.60, 0.10, -1.0), v(-2.34, 0.125, -0.10), 1.0)
+    m.push_box_world_uv(v(-2.60, 0.845, -1.0), v(-2.34, 0.86, -0.10), 1.0)
+    m
+}
+
+priv fn logs_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_tube(v(-2.51, 0.185, -0.82), v(-2.44, 0.20, -0.34), bloodshot.TubeOptions { r0: 0.050, r1: 0.046, segments: 18u64, cap: true })
+    m.push_tube(v(-2.44, 0.195, -0.80), v(-2.52, 0.21, -0.40), bloodshot.TubeOptions { r0: 0.046, r1: 0.050, segments: 18u64, cap: true })
+    m.push_tube(v(-2.55, 0.27, -0.72), v(-2.47, 0.275, -0.48), bloodshot.TubeOptions { r0: 0.042, r1: 0.038, segments: 18u64, cap: true })
+    m
+}
+
+priv fn embers_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0..9u32 {
+        let z = -0.82 + rnd(i * 5u32 + 1u32) * 0.54
+        let x = -2.54 + rnd(i * 5u32 + 2u32) * 0.10
+        let r = 0.022 + rnd(i * 5u32 + 3u32) * 0.022
+        let bm = bloodshot.Mesh3D.icosphere(r, 1u32)
+        m.push_mesh(bm, bloodshot.Transform3D.at(v(x, 0.145 + r * 0.5, z)))
+    }
+    m
+}
+
+priv fn mantel_brass_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let zs = [-1.15f32, 0.02]
+    for i in 0..2 {
+        let c = zs[i]
+        let s = bloodshot.Mesh3D.lathe([
+            p(0.0, 0.0), p(0.050, 0.0), p(0.052, 0.008), p(0.024, 0.022), p(0.013, 0.060)
+            p(0.017, 0.082), p(0.024, 0.092), p(0.024, 0.104), p(0.015, 0.110), p(0.0, 0.110)
+        ], 48u64)
+        m.push_mesh(s, bloodshot.Transform3D.at(v(-2.28, 1.13, c)))
+    }
+    m
+}
+
+priv fn candles_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let zs = [-1.15f32, 0.02]
+    for i in 0..2 {
+        m.push_tube(v(-2.28, 1.235, zs[i]), v(-2.28, 1.375, zs[i]), bloodshot.TubeOptions { r0: 0.017, r1: 0.016, segments: 20u64, cap: true })
+    }
+    m
+}
+
+priv fn mantel_vase_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.048, 0.0), p(0.062, 0.022), p(0.070, 0.090), p(0.048, 0.165)
+        p(0.032, 0.195), p(0.038, 0.215), p(0.032, 0.218), p(0.026, 0.190), p(0.040, 0.120)
+        p(0.0, 0.060)
+    ], 48u64)
+}
+
+priv fn mirror_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.cylinder(0.40, 0.018, 80u64, true)
+    bloodshot.mesh_transform(mut m, bloodshot.Transform3D.at(v(-2.326, 1.72, -0.55)).rotated_about(v(0.0, 0.0, 1.0), -1.5707964))
+    m
+}
+
+priv fn mirror_frame_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.mesh_torus(0.416, 0.028, 88u64, 18u64)
+    bloodshot.mesh_transform(mut m, bloodshot.Transform3D.at(v(-2.326, 1.72, -0.55)).rotated_about(v(0.0, 0.0, 1.0), -1.5707964))
+    m
+}
+
+// ------------------------------------------------------------------ gallery frames
+
+priv fn push_frame(mut dst: bloodshot.Mesh3D, xf: bloodshot.Transform3D, w: f32, h: f32, bar: f32, depth: f32) {
+    // Local frame faces +Z, centered at the origin.
+    dst.push_beveled_box(v(w, bar, depth), 0.004, 1u64, xf.compose(bloodshot.Transform3D.at(v(0.0, h * 0.5 - bar * 0.5, 0.0))))
+    dst.push_beveled_box(v(w, bar, depth), 0.004, 1u64, xf.compose(bloodshot.Transform3D.at(v(0.0, -h * 0.5 + bar * 0.5, 0.0))))
+    dst.push_beveled_box(v(bar, h - 2.0 * bar + 0.004, depth), 0.004, 1u64, xf.compose(bloodshot.Transform3D.at(v(-w * 0.5 + bar * 0.5, 0.0, 0.0))))
+    dst.push_beveled_box(v(bar, h - 2.0 * bar + 0.004, depth), 0.004, 1u64, xf.compose(bloodshot.Transform3D.at(v(w * 0.5 - bar * 0.5, 0.0, 0.0))))
+}
+
+priv fn push_art_slab(mut dst: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, xf: bloodshot.Transform3D, cx: f32, cy: f32, w: f32, h: f32, depth: f32, tint: bloodshot.V3) {
+    let bm = bloodshot.Mesh3D {}
+    bm.push_beveled_box(v(w, h, depth), 0.0015, 1u64, xf.compose(bloodshot.Transform3D.at(v(cx, cy, 0.012))))
+    let before = dst.positions.len()
+    dst.push_mesh(bm, bloodshot.Transform3D {})
+    for j in before..dst.positions.len() {
+        paint.push(bloodshot.Paint3D { tint: tint, source: dst.positions[j] })
+    }
+}
+
+priv fn push_art_disc(mut dst: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, xf: bloodshot.Transform3D, cx: f32, cy: f32, r: f32, tint: bloodshot.V3) {
+    let bm = bloodshot.Mesh3D.cylinder(r, 0.004, 48u64, true)
+    let local = bloodshot.Transform3D.at(v(cx, cy, 0.015)).rotated_about(v(1.0, 0.0, 0.0), 1.5707964)
+    let before = dst.positions.len()
+    dst.push_mesh(bm, xf.compose(local))
+    for j in before..dst.positions.len() {
+        paint.push(bloodshot.Paint3D { tint: tint, source: dst.positions[j] })
+    }
+}
+
+// ------------------------------------------------------------------ plant
+
+priv fn pot_mesh() -> bloodshot.Mesh3D {
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.120, 0.0), p(0.132, 0.012), p(0.158, 0.280), p(0.176, 0.300)
+        p(0.178, 0.336), p(0.168, 0.352), p(0.152, 0.350), p(0.148, 0.330), p(0.140, 0.300)
+        p(0.0, 0.300)
+    ], 64u64)
+}
+
+priv fn plant_stems_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let base = v(0.0, 0.32, 0.0)
+    m.push_cable(base, v(0.06, 1.18, -0.05), bloodshot.CableOptions { sag: -0.05, radius: 0.013, steps: 14u64, segments: 10u64 })
+    m.push_cable(base, v(-0.10, 1.02, 0.08), bloodshot.CableOptions { sag: -0.04, radius: 0.012, steps: 12u64, segments: 10u64 })
+    m.push_cable(base, v(0.12, 0.90, 0.07), bloodshot.CableOptions { sag: -0.03, radius: 0.011, steps: 12u64, segments: 10u64 })
+    m
+}
+
+priv fn leaves_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let anchors = [
+        bloodshot.v3(0.02, 0.78, -0.01), bloodshot.v3(0.04, 0.96, -0.03), bloodshot.v3(0.06, 1.15, -0.05)
+        bloodshot.v3(-0.02, 0.70, 0.03), bloodshot.v3(-0.07, 0.88, 0.06), bloodshot.v3(-0.10, 1.00, 0.08)
+        bloodshot.v3(0.05, 0.64, 0.04), bloodshot.v3(0.10, 0.82, 0.06), bloodshot.v3(0.12, 0.89, 0.07)
+        bloodshot.v3(0.0, 1.02, 0.0), bloodshot.v3(0.08, 0.72, -0.08), bloodshot.v3(-0.04, 0.80, -0.10)
+    ]
+    let dirs = [
+        bloodshot.v3(0.75, 0.45, 0.45), bloodshot.v3(-0.55, 0.55, 0.60), bloodshot.v3(0.25, 0.70, -0.65)
+        bloodshot.v3(-0.75, 0.40, 0.35), bloodshot.v3(0.65, 0.55, 0.20), bloodshot.v3(-0.20, 0.75, -0.60)
+        bloodshot.v3(0.85, 0.25, 0.30), bloodshot.v3(0.40, 0.62, 0.65), bloodshot.v3(-0.60, 0.35, 0.70)
+        bloodshot.v3(0.05, 0.85, 0.50), bloodshot.v3(-0.70, 0.50, -0.50), bloodshot.v3(0.60, 0.45, -0.60)
+    ]
+    for i in 0..12 {
+        m.leaf_ovate(anchors[i], dirs[i], 0.26 + rnd(i.to_u32() + 7u32) * 0.12, i + 3u64, rnd(i.to_u32() + 21u32))
+    }
+    m
+}
+
+// ------------------------------------------------------------------ outside garden
+
+priv fn lawn_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_world_uv(v(-10.0, -0.10, -14.0), v(10.0, -0.02, Z0 - 0.16), 1.0)
+    m
+}
+
+priv fn garden_wall_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box_world_uv(v(-9.0, -0.05, -7.25), v(9.0, 1.80, -6.95), 1.0)
+    m
+}
+
+priv fn coping_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-9.0, 1.80, -7.34), v(9.0, 1.89, -6.86), 0.012, 1u64)
+    m
+}
+
+priv fn tree_trunk_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Tree 1, left of the window's sun path.
+    m.push_tube(v(-4.55, -0.05, -4.85), v(-4.45, 2.05, -4.95), bloodshot.TubeOptions { r0: 0.17, r1: 0.11, segments: 16u64, cap: true })
+    m.push_tube(v(-4.48, 1.45, -4.90), v(-3.95, 2.35, -4.70), bloodshot.TubeOptions { r0: 0.085, r1: 0.045, segments: 12u64, cap: true })
+    m.push_tube(v(-4.48, 1.55, -4.90), v(-5.05, 2.45, -5.10), bloodshot.TubeOptions { r0: 0.085, r1: 0.045, segments: 12u64, cap: true })
+    // Tree 2, to the right.
+    m.push_tube(v(-0.35, -0.05, -6.15), v(-0.30, 1.95, -6.20), bloodshot.TubeOptions { r0: 0.14, r1: 0.09, segments: 14u64, cap: true })
+    m.push_tube(v(-0.32, 1.45, -6.18), v(0.15, 2.30, -6.05), bloodshot.TubeOptions { r0: 0.07, r1: 0.04, segments: 12u64, cap: true })
+    m
+}
+
+priv fn tree_leaves_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let blobs: [(f32, f32, f32, f32); 9] = [
+        (-4.42, 2.95, -4.95, 1.05), (-3.85, 2.55, -4.75, 0.78), (-5.05, 2.65, -5.15, 0.86)
+        (-4.35, 3.55, -5.05, 0.72), (-4.95, 3.25, -4.70, 0.66)
+        (-0.28, 2.80, -6.15, 0.92), (0.22, 2.55, -6.05, 0.72), (-0.65, 2.45, -6.25, 0.68)
+        (-0.25, 3.35, -6.20, 0.62)
+    ]
+    for i in 0..9 {
+        let b = blobs[i]
+        let bm = bloodshot.Mesh3D.icosphere(b.3, 2u32)
+        m.push_mesh(bm, bloodshot.Transform3D.at(v(b.0, b.1, b.2)))
+    }
+    m
+}
+
+// ------------------------------------------------------------------ curtains
+
+priv fn curtain_mesh(x0: f32, x1: f32, zc: f32, y_top: f32, y_bot: f32, amp: f32, waves: f32, phase: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let nu: u64 = 56u64
+    let nv: u64 = 8u64
+    let dx = (x1 - x0) / nu.to_f32()
+    for j in 0..(nv + 1u64) {
+        let vv = j.to_f32() / nv.to_f32()
+        let y = y_top + (y_bot - y_top) * vv
+        let flare = 1.0 + 0.42 * vv
+        for i in 0..(nu + 1u64) {
+            let u = i.to_f32() / nu.to_f32()
+            let x = x0 + (x1 - x0) * u
+            let th = u * waves * std.f32.TAU + phase
+            let z = zc + amp * flare * std.f32.sin(th)
+            let dzdx = amp * flare * std.f32.cos(th) * waves * std.f32.TAU / (x1 - x0)
+            let tu = v(1.0, 0.0, dzdx).unit()
+            let tv = v(0.0, -1.0, 0.0)
+            let n = tv.cross(tu).unit()
+            m.vertex(v(x, y, z), n, u, vv)
+        }
+    }
+    let stride = nu + 1u64
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = j * stride + i
+            let b = a + 1u64
+            let c = a + stride
+            let d = c + 1u64
+            m.triangle(a, c, b)
+            m.triangle(b, c, d)
+        }
+    }
+    m
+}
+
+// ------------------------------------------------------------------ materials
+
+priv fn mat_plaster() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(228u8, 216u8, 196u8), roughness: 0.88, base_ior: 1.45
+        weather: bloodshot.Weathering { ao_strength: 0.55, ao_radius: 0.22, mottle: 0.12, roughness_breakup: 0.18, micro_bump: 0.22, scale: 5.5 }
+    }
+}
+
+priv fn mat_trim() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(238u8, 232u8, 220u8), roughness: 0.42, clearcoat: 0.2, coat_roughness: 0.25
+        weather: bloodshot.Weathering { ao_strength: 0.35, ao_radius: 0.05, mottle: 0.05, roughness_breakup: 0.1, micro_bump: 0.06, scale: 10.0 }
+    }
+}
+
+priv fn mat_subfloor() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(42u8, 32u8, 24u8), roughness: 0.92 }
+}
+
+priv fn mat_oak(tone: u32) -> bloodshot.Material3D {
+    let c = if tone == 0u32 { rgb(178u8, 132u8, 84u8) }
+        else if tone == 1u32 { rgb(162u8, 116u8, 72u8) }
+        else if tone == 2u32 { rgb(192u8, 148u8, 98u8) }
+        else { rgb(148u8, 104u8, 62u8) }
+    bloodshot.Material3D {
+        albedo: c, roughness: 0.42, clearcoat: 0.22, coat_roughness: 0.28
+        weather: bloodshot.Weathering { ao_strength: 0.3, ao_radius: 0.05, mottle: 0.18, roughness_breakup: 0.22, micro_bump: 0.12, scale: 6.5 }
+    }
+}
+
+priv fn mat_walnut() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(96u8, 58u8, 36u8), roughness: 0.44, clearcoat: 0.18, coat_roughness: 0.3
+        weather: bloodshot.Weathering { ao_strength: 0.35, ao_radius: 0.05, mottle: 0.22, roughness_breakup: 0.22, micro_bump: 0.1, scale: 9.0 }
+    }
+}
+
+priv fn mat_brass() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(214u8, 170u8, 96u8), metallic: 1.0, roughness: 0.22
+        weather: bloodshot.Weathering { mottle: 0.1, roughness_breakup: 0.25, scale: 14.0 }
+    }
+}
+
+priv fn mat_curtain() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(224u8, 210u8, 184u8), roughness: 0.9, diffuse_transmission: 0.28
+        fuzz_weight: 0.35, fuzz_roughness: 0.4, fuzz_color: v(0.8, 0.74, 0.62)
+        grain: .WeavePlain, texture_scale: 140.0, texture_strength: 0.4
+        weather: bloodshot.Weathering { ao_strength: 0.3, ao_radius: 0.1, mottle: 0.06, scale: 6.0 }
+    }
+}
+
+priv fn mat_books() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 0.68, clearcoat: 0.08, coat_roughness: 0.4
+        weather: bloodshot.Weathering { mottle: 0.08, roughness_breakup: 0.15, micro_bump: 0.08, scale: 22.0 }
+    }
+}
+
+priv fn mat_velvet() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(76u8, 94u8, 60u8), roughness: 0.82
+        fuzz_weight: 0.75, fuzz_roughness: 0.35, fuzz_color: v(0.42, 0.5, 0.32)
+        grain: .WeavePlain, texture_scale: 150.0, texture_strength: 0.35
+        weather: bloodshot.Weathering { ao_strength: 0.45, ao_radius: 0.12, mottle: 0.12, roughness_breakup: 0.15, scale: 7.0 }
+    }
+}
+
+priv fn mat_fabric(c: bloodshot.V3, fuzz_c: bloodshot.V3, rough: f32, scale: f32) -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: c, roughness: rough
+        fuzz_weight: 0.6, fuzz_roughness: 0.4, fuzz_color: fuzz_c
+        grain: .WeavePlain, texture_scale: scale, texture_strength: 0.42
+        weather: bloodshot.Weathering { ao_strength: 0.4, ao_radius: 0.1, mottle: 0.08, roughness_breakup: 0.12, scale: 8.0 }
+    }
+}
+
+priv fn mat_rug() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 0.95
+        fuzz_weight: 0.4, fuzz_roughness: 0.5, fuzz_color: v(0.85, 0.82, 0.76)
+        grain: .WeavePlain, texture_scale: 90.0, texture_strength: 0.55
+        weather: bloodshot.Weathering { mottle: 0.06, micro_bump: 0.1, scale: 40.0 }
+    }
+}
+
+priv fn mat_fringe() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(226u8, 212u8, 184u8), roughness: 0.9 }
+}
+
+priv fn mat_ceramic(c: bloodshot.V3, rough: f32, coat: f32) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: c, roughness: rough, clearcoat: coat, coat_roughness: 0.1, base_ior: 1.5 }
+}
+
+priv fn mat_terracotta() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(178u8, 100u8, 66u8), roughness: 0.72
+        weather: bloodshot.Weathering { ao_strength: 0.4, ao_radius: 0.06, mottle: 0.22, roughness_breakup: 0.2, micro_bump: 0.3, scale: 16.0 }
+    }
+}
+
+priv fn mat_fruit() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(236u8, 132u8, 32u8), roughness: 0.45
+        weather: bloodshot.Weathering { mottle: 0.1, micro_bump: 0.35, scale: 30.0 }
+    }
+}
+
+priv fn mat_straw() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(190u8, 160u8, 104u8), roughness: 0.85 }
+}
+
+priv fn mat_leather() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(124u8, 62u8, 34u8), roughness: 0.42, clearcoat: 0.18, coat_roughness: 0.22
+        grain: .Standard, texture_scale: 16.0, texture_strength: 0.3
+        weather: bloodshot.Weathering { ao_strength: 0.4, ao_radius: 0.08, mottle: 0.12, roughness_breakup: 0.22, micro_bump: 0.15, scale: 12.0 }
+    }
+}
+
+priv fn mat_emit(e: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), roughness: 0.6, base_ior: 1.0, emission: e }
+}
+
+priv fn mat_slate() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(54u8, 56u8, 58u8), roughness: 0.36
+        weather: bloodshot.Weathering { ao_strength: 0.35, ao_radius: 0.08, mottle: 0.18, roughness_breakup: 0.22, micro_bump: 0.12, scale: 9.0 }
+    }
+}
+
+priv fn mat_bronze() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(78u8, 60u8, 42u8), metallic: 0.9, roughness: 0.4
+        weather: bloodshot.Weathering { mottle: 0.12, roughness_breakup: 0.2, scale: 12.0 }
+    }
+}
+
+priv fn mat_soot() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(20u8, 18u8, 16u8), roughness: 0.95 }
+}
+
+priv fn mat_charred() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(34u8, 26u8, 20u8), roughness: 0.9
+        weather: bloodshot.Weathering { mottle: 0.35, micro_bump: 0.35, scale: 22.0 }
+    }
+}
+
+priv fn mat_wax() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(232u8, 218u8, 190u8), roughness: 0.5 }
+}
+
+priv fn mat_mirror() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.90, 0.91, 0.90), metallic: 1.0, roughness: 0.015 }
+}
+
+priv fn mat_black() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(28u8, 28u8, 30u8), roughness: 0.4, clearcoat: 0.2, coat_roughness: 0.25 }
+}
+
+priv fn mat_matboard() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(234u8, 226u8, 208u8), roughness: 0.85
+        weather: bloodshot.Weathering { mottle: 0.05, micro_bump: 0.05, scale: 20.0 }
+    }
+}
+
+priv fn mat_art() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), roughness: 0.8 }
+}
+
+priv fn mat_soil() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(40u8, 30u8, 22u8), roughness: 0.95 }
+}
+
+priv fn mat_plant_wood() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: rgb(84u8, 66u8, 44u8), roughness: 0.85 }
+}
+
+priv fn mat_leaf() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(58u8, 98u8, 44u8), roughness: 0.5, clearcoat: 0.2, coat_roughness: 0.2, diffuse_transmission: 0.32
+        weather: bloodshot.Weathering { mottle: 0.12, micro_bump: 0.12, scale: 18.0 }
+    }
+}
+
+priv fn mat_grass() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(78u8, 108u8, 52u8), roughness: 0.92
+        weather: bloodshot.Weathering { mottle: 0.35, micro_bump: 0.4, roughness_breakup: 0.3, scale: 3.0 }
+    }
+}
+
+priv fn mat_brick() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(148u8, 88u8, 66u8), roughness: 0.86
+        weather: bloodshot.Weathering { mottle: 0.3, micro_bump: 0.35, roughness_breakup: 0.25, scale: 7.0 }
+    }
+}
+
+priv fn mat_coping() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(168u8, 160u8, 146u8), roughness: 0.8
+        weather: bloodshot.Weathering { mottle: 0.25, micro_bump: 0.3, scale: 8.0 }
+    }
+}
+
+priv fn mat_bark() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(76u8, 60u8, 46u8), roughness: 0.9
+        weather: bloodshot.Weathering { mottle: 0.3, micro_bump: 0.4, scale: 14.0 }
+    }
+}
+
+priv fn mat_foliage() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: rgb(64u8, 96u8, 42u8), roughness: 0.8, diffuse_transmission: 0.3
+        weather: bloodshot.Weathering { mottle: 0.35, micro_bump: 0.45, scale: 7.0 }
+    }
+}
+
+// ------------------------------------------------------------------ settings and rig
+
+priv const SUN_AZ: f64 = 38.0
+priv const SUN_EL: f64 = 36.0
+priv const SUN_POWER: f64 = 9.0
+priv const SKY_POWER: f64 = 1.0
+priv const LAMP_POWER: f64 = 10.0
+priv const FIRE_POWER: f64 = 2.0
+priv const EXPOSURE: f64 = 1.0
+priv const FSTOP: f64 = 8.0
+
+@derive(Copy)
+priv struct Settings {
+    sun_az: f32
+    sun_el: f32
+    sun_power: f32
+    sky_power: f32
+    lamp_power: f32
+    fire_power: f32
+    exposure: f32
+    fstop: f32
+}
+
+priv fn default_settings() -> Settings {
+    Settings {
+        sun_az: SUN_AZ.to_f32(), sun_el: SUN_EL.to_f32(), sun_power: SUN_POWER.to_f32()
+        sky_power: SKY_POWER.to_f32(), lamp_power: LAMP_POWER.to_f32(), fire_power: FIRE_POWER.to_f32()
+        exposure: EXPOSURE.to_f32(), fstop: FSTOP.to_f32()
+    }
+}
+
+priv fn is_default(s: Settings) -> bool {
+    let d = default_settings()
+    s.sun_az == d.sun_az && s.sun_el == d.sun_el && s.sun_power == d.sun_power && s.sky_power == d.sky_power
+        && s.lamp_power == d.lamp_power && s.fire_power == d.fire_power && s.exposure == d.exposure && s.fstop == d.fstop
+}
+
+priv fn controls(mut params: bloodshot.FilmParams) -> Settings fails { bloodshot.Error } {
+    let d = default_settings()
+    let az = params.float(bloodshot.FloatParam { name: "sun_az", domain: .Look, initial: SUN_AZ, min: -180.0, max: 180.0, help: "Sun azimuth in degrees; 0 shines straight into the window" })?
+    let el = params.float(bloodshot.FloatParam { name: "sun_el", domain: .Look, initial: SUN_EL, min: 5.0, max: 85.0, help: "Sun elevation in degrees" })?
+    let sp = params.float(bloodshot.FloatParam { name: "sun_power", domain: .Look, initial: SUN_POWER, min: 0.0, max: 40.0, help: "Direct sun strength" })?
+    let sky = params.float(bloodshot.FloatParam { name: "sky_power", domain: .Look, initial: SKY_POWER, min: 0.0, max: 6.0, help: "Sky dome and window fill strength" })?
+    let lamp = params.float(bloodshot.FloatParam { name: "lamp_power", domain: .Look, initial: LAMP_POWER, min: 0.0, max: 60.0, help: "Floor lamp strength" })?
+    let fire = params.float(bloodshot.FloatParam { name: "fire_power", domain: .Look, initial: FIRE_POWER, min: 0.0, max: 20.0, help: "Fireplace glow strength" })?
+    let exp = params.float(bloodshot.FloatParam { name: "exposure", domain: .Look, initial: EXPOSURE, min: 0.1, max: 6.0, help: "Linear plate exposure" })?
+    let fs = params.float(bloodshot.FloatParam { name: "fstop", domain: .Camera, initial: FSTOP, min: 1.0, max: 32.0, help: "Aperture f-number; 32 keeps the room crisp" })?
+    Settings {
+        sun_az: az.to_f32(), sun_el: el.to_f32(), sun_power: sp.to_f32(), sky_power: sky.to_f32()
+        lamp_power: lamp.to_f32(), fire_power: fire.to_f32(), exposure: exp.to_f32(), fstop: fs.to_f32()
+    }
+}
+
+@derive(Copy)
+pub struct Room {
+    priv settings: Settings
+    priv walls: bloodshot.MeshId
+    priv trim: bloodshot.MeshId
+    priv subfloor: bloodshot.MeshId
+    priv plank0: bloodshot.MeshId
+    priv plank1: bloodshot.MeshId
+    priv plank2: bloodshot.MeshId
+    priv plank3: bloodshot.MeshId
+    priv panel: bloodshot.MeshId
+    priv curtains: bloodshot.MeshId
+    priv rod: bloodshot.MeshId
+    priv bookcase: bloodshot.MeshId
+    priv books: bloodshot.MeshId
+    priv rug: bloodshot.MeshId
+    priv rug_med: bloodshot.MeshId
+    priv fringe: bloodshot.MeshId
+    priv table: bloodshot.MeshId
+    priv table_books: bloodshot.MeshId
+    priv mug: bloodshot.MeshId
+    priv vase: bloodshot.MeshId
+    priv bowl: bloodshot.MeshId
+    priv fruit: bloodshot.MeshId
+    priv stems: bloodshot.MeshId
+    priv sofa: bloodshot.MeshId
+    priv sofa_legs: bloodshot.MeshId
+    priv pillow_rust: bloodshot.MeshId
+    priv pillow_mustard: bloodshot.MeshId
+    priv pillow_cream: bloodshot.MeshId
+    priv throw: bloodshot.MeshId
+    priv armchair: bloodshot.MeshId
+    priv arm_legs: bloodshot.MeshId
+    priv arm_pillow: bloodshot.MeshId
+    priv lamp_base: bloodshot.MeshId
+    priv lamp_stem: bloodshot.MeshId
+    priv lamp_shade: bloodshot.MeshId
+    priv lamp_bulb: bloodshot.MeshId
+    priv hearth: bloodshot.MeshId
+    priv surround: bloodshot.MeshId
+    priv mantel: bloodshot.MeshId
+    priv firebox: bloodshot.MeshId
+    priv logs: bloodshot.MeshId
+    priv embers: bloodshot.MeshId
+    priv mantel_brass: bloodshot.MeshId
+    priv candles: bloodshot.MeshId
+    priv mantel_vase: bloodshot.MeshId
+    priv mirror: bloodshot.MeshId
+    priv mirror_frame: bloodshot.MeshId
+    priv frame_walnut: bloodshot.MeshId
+    priv frame_black: bloodshot.MeshId
+    priv frame_brass: bloodshot.MeshId
+    priv mats: bloodshot.MeshId
+    priv art: bloodshot.MeshId
+    priv pot: bloodshot.MeshId
+    priv soil: bloodshot.MeshId
+    priv plant_stems: bloodshot.MeshId
+    priv leaves: bloodshot.MeshId
+    priv lawn: bloodshot.MeshId
+    priv garden_wall: bloodshot.MeshId
+    priv coping: bloodshot.MeshId
+    priv tree_trunk: bloodshot.MeshId
+    priv tree_leaves: bloodshot.MeshId
+}
+
+// ------------------------------------------------------------------ camera
+
+priv fn camera(t: f32, fstop: f32) -> bloodshot.Camera3D {
+    let u = ui.clamp01(t / 4.0)
+    let e = bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }, u)
+    let eye = v(1.86 - 0.10 * e, 1.40 + 0.03 * e, 2.02 - 0.16 * e)
+    let aim = v(-0.72, 1.10, -1.62)
+    let forward = aim.sub(eye).unit()
+    let focus_pt = v(-0.35, 0.92, -0.95)
+    let distance = focus_pt.sub(eye).dot(forward)
+    bloodshot.Camera3D.photograph(eye, aim, distance, 0.024, 0.030, fstop)
+}
+
+// ------------------------------------------------------------------ expose
+
+priv fn expose(r: Room, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D) {
+    let st = r.settings
+    let az = st.sun_az * (std.f32.PI / 180.0)
+    let el = st.sun_el * (std.f32.PI / 180.0)
+    let sun_dir = v(std.f32.sin(az) * std.f32.cos(el), -std.f32.sin(el), std.f32.cos(az) * std.f32.cos(el)).unit()
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 48u32, bounces: 8u32, sample_key: .Some(101u64)
+        denoise_passes: 3u32, coverage_filter: 0.62
+        exposure: st.exposure
+        split_glass: true
+        hdri: bloodshot.Environment3D { daylight: true, strength: st.sky_power, rotation: 0.0 }
+    })
+
+    // Room shell.
+    s.instance(r.walls, bloodshot.Transform3D {}, mat_plaster())
+    s.instance(r.trim, bloodshot.Transform3D {}, mat_trim())
+    s.instance(r.subfloor, bloodshot.Transform3D {}, mat_subfloor())
+    s.instance(r.plank0, bloodshot.Transform3D {}, mat_oak(0u32))
+    s.instance(r.plank1, bloodshot.Transform3D {}, mat_oak(1u32))
+    s.instance(r.plank2, bloodshot.Transform3D {}, mat_oak(2u32))
+    s.instance(r.plank3, bloodshot.Transform3D {}, mat_oak(3u32))
+
+    // Window panes.
+    let pw: f32 = 1.60 / 3.0
+    let ph: f32 = WY1 - WY0
+    let pcy: f32 = (WY0 + WY1) * 0.5
+    for c in 0..3 {
+        let pcx = WX0 + (c.to_f32() + 0.5) * pw
+        s.pane(r.panel, bloodshot.Pane3D {
+            center: v(pcx, pcy, Z0 - 0.082), u: v(pw - 0.02, 0.0, 0.0), v: v(0.0, ph - 0.02, 0.0), thickness: 0.006
+        })
+    }
+    s.instance(r.curtains, bloodshot.Transform3D {}, mat_curtain())
+    s.instance(r.rod, bloodshot.Transform3D {}, mat_brass())
+
+    // Bookcase and books.
+    s.instance(r.bookcase, bloodshot.Transform3D {}, mat_walnut())
+    s.instance(r.books, bloodshot.Transform3D {}, mat_books())
+
+    // Rug and fringe.
+    s.instance(r.rug, bloodshot.Transform3D {}, mat_rug())
+    s.instance(r.rug_med, bloodshot.Transform3D {}, mat_rug())
+    s.instance(r.fringe, bloodshot.Transform3D {}, mat_fringe())
+
+    // Coffee table and props.
+    let table_xf = bloodshot.Transform3D.at(v(-0.55, RUG_TOP, -0.45))
+    s.instance(r.table, table_xf, mat_walnut())
+    s.instance(r.table_books, table_xf, mat_books())
+    s.instance(r.mug, table_xf.compose(bloodshot.Transform3D.at(v(0.31, 0.40, 0.09))), mat_ceramic(rgb(232u8, 222u8, 204u8), 0.32, 0.5))
+    s.instance(r.vase, table_xf.compose(bloodshot.Transform3D.at(v(-0.29, 0.40, 0.21))), mat_terracotta())
+    s.instance(r.stems, table_xf.compose(bloodshot.Transform3D.at(v(-0.29, 0.40 + 0.20, 0.21))), mat_straw())
+    s.instance(r.bowl, table_xf.compose(bloodshot.Transform3D.at(v(0.43, 0.40, -0.11))), mat_ceramic(rgb(52u8, 92u8, 88u8), 0.28, 0.55))
+    s.instance(r.fruit, table_xf.compose(bloodshot.Transform3D.at(v(0.43, 0.40, -0.11))), mat_fruit())
+
+    // Sofa, cushions and throw.
+    let sofa_xf = bloodshot.Transform3D.at(v(-1.05, 0.0, -1.80))
+    s.instance(r.sofa, sofa_xf, mat_velvet())
+    s.instance(r.sofa_legs, sofa_xf, mat_walnut())
+    s.instance(r.pillow_rust, sofa_xf.compose(bloodshot.Transform3D.at(v(-0.74, 0.645, -0.08)).yaw(0.5).pitch(0.3)), mat_fabric(rgb(188u8, 96u8, 62u8), v(0.72, 0.5, 0.36), 0.85, 170.0))
+    s.instance(r.pillow_mustard, sofa_xf.compose(bloodshot.Transform3D.at(v(0.74, 0.645, -0.08)).yaw(-0.45).pitch(0.3)), mat_fabric(rgb(204u8, 156u8, 68u8), v(0.8, 0.68, 0.4), 0.85, 170.0))
+    s.instance(r.pillow_cream, sofa_xf.compose(bloodshot.Transform3D.at(v(0.18, 0.635, -0.02)).yaw(0.12).pitch(0.35)), mat_fabric(rgb(228u8, 216u8, 194u8), v(0.88, 0.84, 0.76), 0.9, 210.0))
+    s.instance(r.throw, sofa_xf, mat_fabric(rgb(214u8, 190u8, 158u8), v(0.82, 0.74, 0.62), 0.92, 120.0))
+
+    // Armchair.
+    let arm_yaw: f32 = -1.874
+    let arm_xf = bloodshot.Transform3D.at(v(1.28, 0.0, 0.12)).yaw(arm_yaw)
+    s.instance(r.armchair, arm_xf, mat_leather())
+    s.instance(r.arm_legs, arm_xf, mat_walnut())
+    s.instance(r.arm_pillow, arm_xf.compose(bloodshot.Transform3D.at(v(0.0, 0.60, -0.12)).pitch(0.22)), mat_fabric(rgb(226u8, 214u8, 190u8), v(0.86, 0.82, 0.74), 0.92, 230.0))
+
+    // Floor lamp.
+    let lamp_pos = v(0.24, 0.0, -1.92)
+    s.instance(r.lamp_base, bloodshot.Transform3D.at(lamp_pos), mat_brass())
+    s.instance(r.lamp_stem, bloodshot.Transform3D.at(lamp_pos), mat_brass())
+    s.instance(r.lamp_shade, bloodshot.Transform3D.at(v(0.24, 1.30, -1.92)), mat_emit(v(3.0, 1.65, 0.72)))
+    s.instance(r.lamp_bulb, bloodshot.Transform3D.at(v(0.24, 1.44, -1.92)), mat_emit(v(30.0, 21.0, 12.0)))
+
+    // Fireplace.
+    s.instance(r.hearth, bloodshot.Transform3D {}, mat_slate())
+    s.instance(r.surround, bloodshot.Transform3D {}, mat_bronze())
+    s.instance(r.mantel, bloodshot.Transform3D {}, mat_walnut())
+    s.instance(r.firebox, bloodshot.Transform3D {}, mat_soot())
+    s.instance(r.logs, bloodshot.Transform3D {}, mat_charred())
+    s.instance(r.embers, bloodshot.Transform3D {}, mat_emit(v(9.0, 2.2, 0.35)))
+    s.instance(r.mantel_brass, bloodshot.Transform3D {}, mat_brass())
+    s.instance(r.candles, bloodshot.Transform3D {}, mat_wax())
+    s.instance(r.mantel_vase, bloodshot.Transform3D.at(v(-2.28, 1.13, -0.30)), mat_ceramic(rgb(52u8, 92u8, 88u8), 0.28, 0.55))
+    s.instance(r.mirror, bloodshot.Transform3D {}, mat_mirror())
+    s.instance(r.mirror_frame, bloodshot.Transform3D {}, mat_brass())
+
+    // Gallery wall.
+    s.instance(r.frame_walnut, bloodshot.Transform3D {}, mat_walnut())
+    s.instance(r.frame_black, bloodshot.Transform3D {}, mat_black())
+    s.instance(r.frame_brass, bloodshot.Transform3D {}, mat_brass())
+    s.instance(r.mats, bloodshot.Transform3D {}, mat_matboard())
+    s.instance(r.art, bloodshot.Transform3D {}, mat_art())
+
+    // Plant.
+    let plant_pos = v(-2.24, 0.0, -1.82)
+    s.instance(r.pot, bloodshot.Transform3D.at(plant_pos), mat_terracotta())
+    s.instance(r.soil, bloodshot.Transform3D.at(plant_pos), mat_soil())
+    s.instance(r.plant_stems, bloodshot.Transform3D.at(plant_pos), mat_plant_wood())
+    s.instance(r.leaves, bloodshot.Transform3D.at(plant_pos), mat_leaf())
+
+    // Garden beyond the window.
+    s.instance(r.lawn, bloodshot.Transform3D {}, mat_grass())
+    s.instance(r.garden_wall, bloodshot.Transform3D {}, mat_brick())
+    s.instance(r.coping, bloodshot.Transform3D {}, mat_coping())
+    s.instance(r.tree_trunk, bloodshot.Transform3D {}, mat_bark())
+    s.instance(r.tree_leaves, bloodshot.Transform3D {}, mat_foliage())
+
+    // Lights.
+    s.directional(r.panel, sun_dir, 1.2, bloodshot.kelvin_to_rgb(4200.0).mul(st.sun_power))
+    s.push_area_light(r.panel, bloodshot.AreaLight {
+        position: v(-1.30, 1.60, Z0 - 0.02), target: v(-0.55, 1.0, 0.5), up: v(0.0, 1.0, 0.0)
+        width: 1.48, height: 1.48, flux: bloodshot.kelvin_to_rgb(6800.0).mul(26.0 * st.sky_power)
+        specular_scale: 0.35, cast_shadow: false
+    })
+    s.point_light(r.panel, bloodshot.PointLight3D {
+        position: v(0.24, 1.44, -1.92), intensity: bloodshot.kelvin_to_rgb(2850.0).mul(st.lamp_power)
+        softening2: 0.05, radius: 0.06, specular_scale: 0.9
+    })
+    s.point_light(r.panel, bloodshot.PointLight3D {
+        position: v(-2.44, 0.32, -0.55), intensity: bloodshot.kelvin_to_rgb(1900.0).mul(st.fire_power)
+        softening2: 0.12, radius: 0.10
+    })
+}
+
+impl bloodshot.Painter for Room {
+    fn draw(r: Room, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("reading room", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let open = camera(t, r.settings.fstop)
+            let close = camera(t + stage.shutter_s, r.settings.fstop)
+            expose(r, mut stage.scene3d, open, close)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.03, bloom_threshold: 1.7, bloom_intensity: 0.03
+                bloom_radius_px: 16.0, vignette: 0.12
+            })
+        }
+    }
+}
+
+// ------------------------------------------------------------------ film
+
+priv fn film(settings: Settings) -> bloodshot.Scene<Room> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+
+    // Bookcase contents.
+    let books = bloodshot.Mesh3D {}
+    let book_paint = Vec.with_capacity<bloodshot.Paint3D>(8192)
+    fill_books(mut books, mut book_paint, 1u32)
+    let books_id = g.painted_mesh(move books, book_paint.view_of())?
+
+    // Rug (painted layers + medallion).
+    let rug_m = rug_mesh()
+    let rug_id = g.painted_mesh(move rug_m, rug_paint().view_of())?
+    let med_m = rug_medallion_mesh()
+    let med_id = g.painted_mesh(move med_m, rug_medallion_paint().view_of())?
+
+    // Tabletop books and fruit.
+    let tb = bloodshot.Mesh3D {}
+    let tb_paint = Vec.with_capacity<bloodshot.Paint3D>(1024)
+    add_book(mut tb, mut tb_paint, v(-0.24, 0.417, -0.07), v(0.25, 0.034, 0.185), 0.12, rgb(34u8, 54u8, 82u8))
+    add_book(mut tb, mut tb_paint, v(-0.245, 0.449, -0.065), v(0.23, 0.030, 0.17), -0.08, rgb(184u8, 104u8, 72u8))
+    add_book(mut tb, mut tb_paint, v(-0.25, 0.477, -0.06), v(0.21, 0.028, 0.16), 0.2, rgb(226u8, 214u8, 190u8))
+    let tb_id = g.painted_mesh(move tb, tb_paint.view_of())?
+    let fruit = bloodshot.Mesh3D {}
+    let fruit_pos = [v(-0.02, 0.075, 0.0), v(0.035, 0.073, -0.025), v(0.008, 0.105, 0.022)]
+    for i in 0..3 {
+        let f = fruit_pos[i]
+        let bm = bloodshot.Mesh3D.icosphere(0.040, 2u32)
+        fruit.push_mesh(bm, bloodshot.Transform3D.at(f))
+    }
+    let fruit_id = g.add(move fruit)
+
+    // Table stems (dried grasses in the vase).
+    let stems = bloodshot.Mesh3D {}
+    stems.push_cable(v(0.0, 0.0, 0.0), v(0.07, 0.33, -0.04), bloodshot.CableOptions { sag: -0.05, radius: 0.0032, steps: 10u64, segments: 6u64 })
+    stems.push_cable(v(0.0, 0.0, 0.0), v(-0.06, 0.29, 0.05), bloodshot.CableOptions { sag: -0.04, radius: 0.0030, steps: 10u64, segments: 6u64 })
+    stems.push_cable(v(0.0, 0.0, 0.0), v(0.03, 0.38, 0.05), bloodshot.CableOptions { sag: -0.06, radius: 0.0030, steps: 10u64, segments: 6u64 })
+    for i in 0..3 {
+        let tip = if i == 0 { v(0.07, 0.33, -0.04) } else if i == 1 { v(-0.06, 0.29, 0.05) } else { v(0.03, 0.38, 0.05) }
+        let seed = bloodshot.Mesh3D.icosphere(0.016, 1u32)
+        stems.push_mesh(seed, bloodshot.Transform3D.at(tip))
+    }
+    let stems_id = g.add(move stems)
+
+    // Curtains and rod.
+    let curt = bloodshot.Mesh3D {}
+    add(mut curt, curtain_mesh(-2.40, -1.96, -2.14, 2.58, 0.015, 0.036, 5.0, 0.0))
+    add(mut curt, curtain_mesh(-0.64, -0.20, -2.14, 2.58, 0.015, 0.036, 5.0, 1.3))
+    let curtains_id = g.add(move curt)
+    let rod = bloodshot.Mesh3D {}
+    rod.push_tube(v(-2.46, 2.64, -2.13), v(-0.14, 2.64, -2.13), bloodshot.TubeOptions { r0: 0.013, r1: 0.013, segments: 16u64, cap: true })
+    rod.push_mesh(bloodshot.Mesh3D.icosphere(0.032, 2u32), bloodshot.Transform3D.at(v(-2.47, 2.64, -2.13)))
+    rod.push_mesh(bloodshot.Mesh3D.icosphere(0.032, 2u32), bloodshot.Transform3D.at(v(-0.13, 2.64, -2.13)))
+    rod.push_tube(v(-2.34, 2.64, -2.13), v(-2.34, 2.64, Z0), bloodshot.TubeOptions { r0: 0.008, r1: 0.008, segments: 10u64, cap: true })
+    rod.push_tube(v(-0.26, 2.64, -2.13), v(-0.26, 2.64, Z0), bloodshot.TubeOptions { r0: 0.008, r1: 0.008, segments: 10u64, cap: true })
+    let rod_id = g.add(move rod)
+
+    // Sofa pillows and throw (built in local sofa frame).
+    let pr = bbox(v(0.0, 0.0, 0.0), v(0.42, 0.42, 0.13), 0.06, 3u64)
+    let pm = bbox(v(0.0, 0.0, 0.0), v(0.42, 0.42, 0.13), 0.06, 3u64)
+    let pc = bbox(v(0.0, 0.0, 0.0), v(0.42, 0.42, 0.13), 0.06, 3u64)
+    let th = bloodshot.Mesh3D {}
+    th.push_beveled_box(v(0.23, 0.045, 0.64), 0.02, 2u64, bloodshot.Transform3D.at(v(-1.03, 0.715, 0.02)))
+    th.push_beveled_box(v(0.04, 0.46, 0.64), 0.018, 2u64, bloodshot.Transform3D.at(v(-1.125, 0.49, 0.02)))
+    th.push_beveled_box(v(0.04, 0.24, 0.64), 0.018, 2u64, bloodshot.Transform3D.at(v(-0.935, 0.585, 0.02)))
+    let arm_pillow = bbox(v(0.0, 0.0, 0.0), v(0.40, 0.26, 0.11), 0.05, 3u64)
+    let bulb = bloodshot.Mesh3D.icosphere(0.034, 2u32)
+
+    // Fireplace mantel and props.
+    let mantel = bloodshot.Mesh3D {}
+    mantel.push_beveled_box(v(0.22, 0.11, 1.72), 0.015, 2u64, bloodshot.Transform3D.at(v(-2.26, 1.075, -0.55)))
+    let mantel_id = g.add(move mantel)
+    let mantel_vase = mantel_vase_mesh()
+
+    // Gallery frames on the right wall (x = 2.6, facing -X).
+    let fw_m = bloodshot.Mesh3D {}
+    let fb_m = bloodshot.Mesh3D {}
+    let fbr_m = bloodshot.Mesh3D {}
+    let mats_m = bloodshot.Mesh3D {}
+    let art_m = bloodshot.Mesh3D {}
+    let art_p = Vec.with_capacity<bloodshot.Paint3D>(8192)
+    let wall_yaw: f32 = -1.5707964
+    let xa: f32 = 2.578
+    // Frame A: portrait, walnut, 0.66 x 0.86, terracotta field with sun and navy band.
+    let xfa = bloodshot.Transform3D.at(v(xa, 1.78, -0.95)).yaw(wall_yaw)
+    push_frame(mut fw_m, xfa, 0.66, 0.86, 0.055, 0.04)
+    mats_m.push_beveled_box(v(0.55, 0.75, 0.008), 0.0015, 1u64, xfa.compose(bloodshot.Transform3D.at(v(0.0, 0.0, 0.016))))
+    push_art_slab(mut art_m, mut art_p, xfa, 0.0, 0.0, 0.40, 0.56, 0.006, rgb(184u8, 92u8, 58u8))
+    push_art_slab(mut art_m, mut art_p, xfa, 0.0, -0.195, 0.40, 0.17, 0.006, rgb(36u8, 48u8, 68u8))
+    push_art_disc(mut art_m, mut art_p, xfa, 0.02, 0.09, 0.105, rgb(214u8, 164u8, 76u8))
+    push_art_disc(mut art_m, mut art_p, xfa, -0.09, -0.07, 0.04, rgb(232u8, 220u8, 196u8))
+    // Frame B: square, black, 0.48 x 0.48, sage / cream / ochre vertical bands.
+    let xfb = bloodshot.Transform3D.at(v(xa, 2.12, -0.28)).yaw(wall_yaw)
+    push_frame(mut fb_m, xfb, 0.48, 0.48, 0.035, 0.032)
+    mats_m.push_beveled_box(v(0.41, 0.41, 0.008), 0.0015, 1u64, xfb.compose(bloodshot.Transform3D.at(v(0.0, 0.0, 0.013))))
+    push_art_slab(mut art_m, mut art_p, xfb, -0.095, 0.0, 0.09, 0.29, 0.006, rgb(118u8, 140u8, 108u8))
+    push_art_slab(mut art_m, mut art_p, xfb, 0.0, 0.0, 0.09, 0.29, 0.006, rgb(230u8, 220u8, 198u8))
+    push_art_slab(mut art_m, mut art_p, xfb, 0.095, 0.0, 0.09, 0.29, 0.006, rgb(196u8, 148u8, 66u8))
+    // Frame C: landscape, brass, 0.56 x 0.42, layered hills with a cream sun.
+    let xfc = bloodshot.Transform3D.at(v(xa, 1.42, -0.26)).yaw(wall_yaw)
+    push_frame(mut fbr_m, xfc, 0.56, 0.42, 0.03, 0.034)
+    mats_m.push_beveled_box(v(0.50, 0.36, 0.008), 0.0015, 1u64, xfc.compose(bloodshot.Transform3D.at(v(0.0, 0.0, 0.014))))
+    push_art_slab(mut art_m, mut art_p, xfc, 0.0, 0.02, 0.32, 0.20, 0.006, rgb(60u8, 76u8, 96u8))
+    push_art_disc(mut art_m, mut art_p, xfc, 0.07, 0.075, 0.042, rgb(234u8, 220u8, 186u8))
+    push_art_slab(mut art_m, mut art_p, xfc, -0.04, -0.035, 0.32, 0.09, 0.006, rgb(170u8, 84u8, 56u8))
+    push_art_slab(mut art_m, mut art_p, xfc, 0.05, -0.065, 0.22, 0.05, 0.006, rgb(198u8, 150u8, 68u8))
+    // Small leaning frame on the mantel, facing +X.
+    let xfm = bloodshot.Transform3D.at(v(-2.305, 1.235, -0.78)).yaw(1.5707964).pitch(-0.14)
+    push_frame(mut fw_m, xfm, 0.19, 0.24, 0.018, 0.022)
+    mats_m.push_beveled_box(v(0.15, 0.20, 0.006), 0.001, 1u64, xfm.compose(bloodshot.Transform3D.at(v(0.0, 0.0, 0.009))))
+    push_art_slab(mut art_m, mut art_p, xfm, 0.0, 0.0, 0.10, 0.14, 0.004, rgb(74u8, 96u8, 80u8))
+    let art_id = g.painted_mesh(move art_m, art_p.view_of())?
+
+    // Plant soil disc.
+    let soil = bloodshot.Mesh3D.cylinder(0.148, 0.03, 48u64, true)
+    bloodshot.mesh_transform(mut soil, bloodshot.Transform3D.at(v(0.0, 0.322, 0.0)))
+
+    let m_walls = g.add(walls_mesh())
+    let m_trim = g.add(trim_mesh())
+    let m_subfloor = g.add(subfloor_mesh())
+    let m_plank0 = g.add(planks_mesh(0u32))
+    let m_plank1 = g.add(planks_mesh(1u32))
+    let m_plank2 = g.add(planks_mesh(2u32))
+    let m_plank3 = g.add(planks_mesh(3u32))
+    let m_panel = g.add(bloodshot.Mesh3D.panel())
+    let m_bookcase = g.add(bookcase_mesh())
+    let m_fringe = g.add(fringe_mesh())
+    let m_table = g.add(table_mesh())
+    let m_mug = g.add(mug_mesh())
+    let m_vase = g.add(vase_mesh())
+    let m_bowl = g.add(bowl_mesh())
+    let m_sofa = g.add(sofa_mesh())
+    let m_sofa_legs = g.add(sofa_legs_mesh())
+    let m_pr = g.add(pr)
+    let m_pm = g.add(pm)
+    let m_pc = g.add(pc)
+    let m_throw = g.add(th)
+    let m_armchair = g.add(armchair_mesh())
+    let m_arm_legs = g.add(armchair_legs_mesh())
+    let m_arm_pillow = g.add(arm_pillow)
+    let m_lamp_base = g.add(lamp_base_mesh())
+    let m_lamp_stem = g.add(lamp_stem_mesh())
+    let m_lamp_shade = g.add(lamp_shade_mesh())
+    let m_lamp_bulb = g.add(bulb)
+    let m_hearth = g.add(hearth_mesh())
+    let m_surround = g.add(surround_mesh())
+    let m_firebox = g.add(firebox_mesh())
+    let m_logs = g.add(logs_mesh())
+    let m_embers = g.add(embers_mesh())
+    let m_mantel_brass = g.add(mantel_brass_mesh())
+    let m_candles = g.add(candles_mesh())
+    let m_mantel_vase = g.add(mantel_vase)
+    let m_mirror = g.add(mirror_mesh())
+    let m_mirror_frame = g.add(mirror_frame_mesh())
+    let m_fw = g.add(fw_m)
+    let m_fb = g.add(fb_m)
+    let m_fbr = g.add(fbr_m)
+    let m_mats = g.add(mats_m)
+    let m_pot = g.add(pot_mesh())
+    let m_soil = g.add(soil)
+    let m_plant_stems = g.add(plant_stems_mesh())
+    let m_leaves = g.add(leaves_mesh())
+    let m_lawn = g.add(lawn_mesh())
+    let m_garden_wall = g.add(garden_wall_mesh())
+    let m_coping = g.add(coping_mesh())
+    let m_tree_trunk = g.add(tree_trunk_mesh())
+    let m_tree_leaves = g.add(tree_leaves_mesh())
+
+    let room = Room {
+        settings
+        walls: m_walls, trim: m_trim, subfloor: m_subfloor
+        plank0: m_plank0, plank1: m_plank1, plank2: m_plank2, plank3: m_plank3
+        panel: m_panel, curtains: curtains_id, rod: rod_id
+        bookcase: m_bookcase, books: books_id
+        rug: rug_id, rug_med: med_id, fringe: m_fringe
+        table: m_table, table_books: tb_id, mug: m_mug, vase: m_vase
+        bowl: m_bowl, fruit: fruit_id, stems: stems_id
+        sofa: m_sofa, sofa_legs: m_sofa_legs
+        pillow_rust: m_pr, pillow_mustard: m_pm, pillow_cream: m_pc, throw: m_throw
+        armchair: m_armchair, arm_legs: m_arm_legs, arm_pillow: m_arm_pillow
+        lamp_base: m_lamp_base, lamp_stem: m_lamp_stem, lamp_shade: m_lamp_shade, lamp_bulb: m_lamp_bulb
+        hearth: m_hearth, surround: m_surround, mantel: mantel_id
+        firebox: m_firebox, logs: m_logs, embers: m_embers
+        mantel_brass: m_mantel_brass, candles: m_candles, mantel_vase: m_mantel_vase
+        mirror: m_mirror, mirror_frame: m_mirror_frame
+        frame_walnut: m_fw, frame_black: m_fb, frame_brass: m_fbr
+        mats: m_mats, art: art_id
+        pot: m_pot, soil: m_soil, plant_stems: m_plant_stems, leaves: m_leaves
+        lawn: m_lawn, garden_wall: m_garden_wall, coping: m_coping
+        tree_trunk: m_tree_trunk, tree_leaves: m_tree_leaves
+    }
+
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Open")
+    seq.seek(bloodshot.ms(1500))
+    let _ = seq.beat("Room")
+    seq.seek(bloodshot.ms(3000))
+    let _ = seq.beat("Settle")
+
+    bloodshot.Scene<Room> {
+        title: "Reading Room", duration_ns: bloodshot.ms(4000), rig: move room, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+/// Build Reading Room with its default parameter values.
+pub fn reading_room_scene() -> bloodshot.Scene<Room> fails { bloodshot.Error } {
+    film(default_settings())?
+}
+
+priv fn bind_controls(mut p: bloodshot.FilmParams) -> Result<Settings, bloodshot.Error> {
+    try { .Ok(controls(mut p)?) } catch { e => .Err(e) }
+}
+
+priv fn build_film(s: Settings) -> Result<bloodshot.Scene<Room>, bloodshot.Error> {
+    try {
+        .Ok(if is_default(s) { reading_room_scene()? } else { film(s)? })
+    } catch {
+        e => .Err(e)
+    }
+}
+
+/// Run Reading Room with explicit film CLI arguments.
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    bloodshot.run_parametric_cli(args, bind_controls, build_film)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
